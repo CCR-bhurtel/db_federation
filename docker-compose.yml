@@ -1,0 +1,134 @@
+version: '3.8'
+
+services:
+  # ============================================
+  # API SERVICE - Express TypeScript Server
+  # ============================================
+  api:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    ports:
+      - "3000:3000"
+    environment:
+      - NODE_ENV=development
+      - TRINO_HOST=trino
+      - TRINO_PORT=8080
+      - POSTGRES_HOST=postgres
+      - POSTGRES_PORT=5432
+      - MYSQL_HOST=mysql
+      - MYSQL_PORT=3306
+      - MONGO_HOST=mongo
+      - MONGO_PORT=27017
+    depends_on:
+      trino:
+        condition: service_healthy
+      postgres:
+        condition: service_healthy
+      mysql:
+        condition: service_healthy
+      mongo:
+        condition: service_started
+    volumes:
+      - ./src:/app/src
+      - ./scripts:/app/scripts
+    networks:
+      - federation-network
+
+  # ============================================
+  # TRINO - Federation Query Engine
+  # This is the CORE of data federation!
+  # Trino connects to all databases and allows
+  # querying them with a single SQL interface
+  # ============================================
+  trino:
+    image: trinodb/trino:435
+    ports:
+      - "8080:8080"
+    volumes:
+      - ./trino/etc:/etc/trino
+      - ./trino/catalog:/etc/trino/catalog
+    environment:
+      - TRINO_ENVIRONMENT=docker
+    healthcheck:
+      test: ["CMD", "trino", "--execute", "SELECT 1"]
+      interval: 10s
+      timeout: 5s
+      retries: 10
+      start_period: 30s
+    networks:
+      - federation-network
+
+  # ============================================
+  # POSTGRESQL - Stores SALES data
+  # Used for transactional sales records
+  # ============================================
+  postgres:
+    image: postgres:15
+    ports:
+      - "5432:5432"
+    environment:
+      POSTGRES_USER: federation
+      POSTGRES_PASSWORD: federation123
+      POSTGRES_DB: sales_db
+    volumes:
+      - ./docker/postgres/init.sql:/docker-entrypoint-initdb.d/init.sql
+      - postgres_data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U federation -d sales_db"]
+      interval: 5s
+      timeout: 5s
+      retries: 5
+    networks:
+      - federation-network
+
+  # ============================================
+  # MYSQL - Stores PRODUCT data
+  # Product catalog and inventory
+  # ============================================
+  mysql:
+    image: mysql:8.0
+    ports:
+      - "3306:3306"
+    environment:
+      MYSQL_ROOT_PASSWORD: root123
+      MYSQL_USER: federation
+      MYSQL_PASSWORD: federation123
+      MYSQL_DATABASE: products_db
+    volumes:
+      - ./docker/mysql/init.sql:/docker-entrypoint-initdb.d/init.sql
+      - mysql_data:/var/lib/mysql
+    healthcheck:
+      test: ["CMD", "mysqladmin", "ping", "-h", "localhost", "-ufederation", "-pfederation123"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+    networks:
+      - federation-network
+
+  # ============================================
+  # MONGODB - Stores CUSTOMER data
+  # Customer profiles and behavior analytics
+  # ============================================
+  mongo:
+    image: mongo:7.0
+    ports:
+      - "27017:27017"
+    environment:
+      MONGO_INITDB_ROOT_USERNAME: federation
+      MONGO_INITDB_ROOT_PASSWORD: federation123
+      MONGO_INITDB_DATABASE: customers_db
+    volumes:
+      - ./docker/mongo/init.js:/docker-entrypoint-initdb.d/init.js
+      - mongo_data:/data/db
+    networks:
+      - federation-network
+
+volumes:
+  postgres_data:
+  mysql_data:
+  mongo_data:
+
+networks:
+  federation-network:
+    driver: bridge
